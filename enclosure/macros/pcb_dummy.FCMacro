@@ -1,0 +1,192 @@
+"""Shiun dummy PCB - visualization only.
+
+Builds a 50x50 mm PCB and places the major components at the positions the
+schematic-notes and pinout documents call for: STM32L476 LQFP-64, Sensirion
+SCD41, VEML7700 ambient light, RGB LED at the halo-feed point, USB-C
+mid-mount, LSE 32.768 kHz crystal, copper cap-touch pad, e-paper FPC
+connector, and the floating e-paper panel itself.
+
+This is a visual stand-in for the real KiCad layout. Positions come from
+common.py and are deliberately rough — close enough that "is the VEML
+under the ALS window?" reads at a glance.
+
+Usage:
+    freecad --console enclosure/macros/pcb_dummy.FCMacro
+or via the shiun_puck.FCMacro top-level assembly.
+"""
+
+import os
+import sys
+
+import FreeCAD as App
+import Part
+from FreeCAD import Vector
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import common  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Colors (R, G, B in 0..1)
+# ---------------------------------------------------------------------------
+COL_PCB = (0.05, 0.40, 0.20)        # deep PCB green
+COL_MCU = (0.10, 0.10, 0.10)        # black plastic
+COL_SCD41 = (0.85, 0.85, 0.85)      # ceramic light grey
+COL_VEML = (0.15, 0.15, 0.15)       # small black DFN
+COL_LED = (0.95, 0.95, 0.75)        # warm-white lens
+COL_USBC = (0.70, 0.70, 0.75)       # metal shell
+COL_LSE = (0.65, 0.65, 0.70)        # metal can
+COL_TOUCH = (0.85, 0.55, 0.30)      # exposed copper
+COL_FPC = (0.10, 0.10, 0.12)        # black FPC connector
+COL_BATT = (0.78, 0.78, 0.82)       # silver LiPo pouch
+COL_EPAPER = (0.94, 0.94, 0.92)     # white panel face
+COL_EPAPER_BEZEL = (0.20, 0.20, 0.20)  # dark glass border
+
+
+def _box(w, h, t, x, y, z):
+    """Build an axis-aligned box centred at (x, y), bottom face at z."""
+    return Part.makeBox(w, h, t, Vector(x - w / 2.0, y - h / 2.0, z))
+
+
+def _cylinder(r, h, x, y, z):
+    return Part.makeCylinder(r, h, Vector(x, y, z), Vector(0, 0, 1))
+
+
+def _show(doc, name, shape, color, transparency=0):
+    obj = doc.addObject("Part::Feature", name)
+    obj.Shape = shape
+    try:
+        obj.ViewObject.ShapeColor = color
+        if transparency:
+            obj.ViewObject.Transparency = transparency
+    except Exception:
+        pass
+    return obj
+
+
+def build_pcb_dummy():
+    doc = common.get_or_create_doc("shiun")
+
+    pcb_w = common.PCB_W
+    pcb_h = common.PCB_H
+    pcb_t = common.PCB_THICKNESS
+    pcb_top_z = common.PCB_TOP_Z
+    pcb_bottom_z = pcb_top_z - pcb_t
+
+    # 1. The PCB itself. Filleted corners, four mounting holes near corners.
+    pcb_outline_w = pcb_w
+    pcb_outline_h = pcb_h
+    pcb_solid = common.rounded_slot(pcb_outline_w, pcb_outline_h, pcb_t, 2.0)
+    pcb_solid.translate(Vector(0, 0, pcb_bottom_z))
+
+    # Mounting holes (2.5 mm dia M2.5 clearance) at +/- (20, 20)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            hole = _cylinder(1.25, pcb_t + 0.2, sx * 20.0, sy * 20.0, pcb_bottom_z - 0.1)
+            pcb_solid = pcb_solid.cut(hole)
+
+    # USB-C mid-mount notch in the back edge of the PCB so the connector body
+    # straddles the parting line in the assembled puck.
+    usbc_notch = _box(
+        common.USBC_SIZE[0] + 0.5, common.USBC_SIZE[1] + 0.5, pcb_t + 0.2,
+        common.USBC_POS[0], common.USBC_POS[1] - 1.5, pcb_bottom_z - 0.1,
+    )
+    pcb_solid = pcb_solid.cut(usbc_notch)
+
+    _show(doc, "pcb", pcb_solid, COL_PCB)
+
+    # 2. STM32L476 LQFP-64. Black square + a tiny pin-1 dot.
+    mx, my = common.MCU_POS
+    mw, mh, mt = common.MCU_SIZE
+    mcu = _box(mw, mh, mt, mx, my, pcb_top_z)
+    _show(doc, "U1_mcu_stm32l476", mcu, COL_MCU)
+    # Pin-1 indicator dot
+    dot = _cylinder(0.4, 0.1, mx - mw / 2.0 + 1.0, my + mh / 2.0 - 1.0, pcb_top_z + mt)
+    _show(doc, "U1_pin1", dot, (0.95, 0.95, 0.95))
+
+    # 3. Sensirion SCD41 — top-right of PCB, away from MCU heat.
+    sx, sy = common.SCD41_POS
+    sw, sh, st = common.SCD41_SIZE
+    scd = _box(sw, sh, st, sx, sy, pcb_top_z)
+    _show(doc, "U2_scd41_co2", scd, COL_SCD41)
+    # Sensor inlet — small dimple on top face
+    inlet = _cylinder(2.0, 0.3, sx, sy, pcb_top_z + st - 0.3)
+    scd_with_inlet = scd.cut(inlet)
+    doc.getObject("U2_scd41_co2").Shape = scd_with_inlet
+
+    # 4. VEML7700 ambient light — small DFN-6, directly under the ALS window.
+    vx, vy = common.VEML_POS
+    vw, vh, vt = common.VEML_SIZE
+    veml = _box(vw, vh, vt, vx, vy, pcb_top_z)
+    _show(doc, "U3_veml7700_als", veml, COL_VEML)
+
+    # 5. RGB LED 0606 — front edge of PCB, light guide funnels to halo ring.
+    lx, ly = common.LED_POS
+    lw, lh, lt = common.LED_SIZE
+    led_body = _box(lw, lh, lt * 0.6, lx, ly, pcb_top_z)
+    led_lens = _cylinder(lw / 2.0 * 0.9, lt * 0.6, lx, ly, pcb_top_z + lt * 0.6)
+    led = led_body.fuse(led_lens)
+    _show(doc, "LED1_rgb_status", led, COL_LED)
+
+    # Light-guide hint: a translucent extrusion from the LED outward toward
+    # the halo ring inner radius, suggesting how the moulded light pipe
+    # bridges PCB-edge LED to halo. Purely cosmetic.
+    guide_len = (common.HALO_INNER_D / 2.0) - abs(ly)
+    guide = _box(3.0, guide_len, 1.0, lx, ly - guide_len / 2.0, pcb_top_z)
+    _show(doc, "light_guide_hint", guide, (0.95, 0.95, 0.98), transparency=70)
+
+    # 6. USB-C mid-mount connector. Sits straddling the parting line so the
+    # cutout in base + top shells lines up with the connector mouth.
+    ux, uy = common.USBC_POS
+    uw, uh, ut = common.USBC_SIZE
+    # The connector body bottom sits ut/2 below PCB top, mouth points -Y.
+    usbc = _box(uw, uh, ut, ux, uy, pcb_top_z - ut / 2.0)
+    _show(doc, "J1_usb_c", usbc, COL_USBC)
+
+    # 7. LSE 32.768 kHz crystal — small SMD can near the MCU.
+    cx, cy = common.LSE_POS
+    cw, ch, ct = common.LSE_SIZE
+    crystal = _box(cw, ch, ct, cx, cy, pcb_top_z)
+    _show(doc, "Y1_lse_32khz", crystal, COL_LSE)
+
+    # 8. Cap-touch copper pad — top-side copper area for the "goodnight" gesture.
+    tx, ty = common.TOUCH_POS
+    touch = _cylinder(common.TOUCH_R, 0.04, tx, ty, pcb_top_z)
+    _show(doc, "TP1_touch_pad", touch, COL_TOUCH)
+
+    # 9. E-paper FPC connector on top PCB edge.
+    fx, fy = common.FPC_POS
+    fw, fh, ft = common.FPC_SIZE
+    fpc_conn = _box(fw, fh, ft, fx, fy, pcb_top_z)
+    _show(doc, "J2_epaper_fpc", fpc_conn, COL_FPC)
+
+    # 10. E-paper panel — floats above the PCB, mounted against the top
+    #     shell viewport. Modelled as a thin white slab with a darker
+    #     ring border to suggest the panel bezel.
+    ew = common.EPAPER_W
+    eh = common.EPAPER_H
+    et = common.EPAPER_PANEL_THK
+    ez = common.EPAPER_PANEL_Z - et  # so panel top face sits at EPAPER_PANEL_Z
+    panel = _box(ew + 1.6, eh + 1.6, et, 0.0, 0.0, ez)
+    _show(doc, "DS1_epaper_panel_bezel", panel, COL_EPAPER_BEZEL)
+    panel_face = _box(ew, eh, 0.2, 0.0, 0.0, ez + et - 0.2)
+    _show(doc, "DS1_epaper_panel_face", panel_face, COL_EPAPER)
+
+    # 11. LiPo battery in the carrier pocket. Sits beneath the PCB.
+    bw = common.BATT_W
+    bh = common.BATT_H
+    bt = common.BATT_THICKNESS
+    # Battery bottom sits just above the base inside floor; top is below the
+    # PCB carrier plate.
+    batt_bottom = common.WALL + 0.2
+    battery = _box(bw - 0.5, bh - 0.5, bt, 0.0, -5.0, batt_bottom)
+    _show(doc, "BT1_lipo_1200mah", battery, COL_BATT)
+
+    doc.recompute()
+    return doc
+
+
+if __name__ == "__main__" or True:
+    build_pcb_dummy()

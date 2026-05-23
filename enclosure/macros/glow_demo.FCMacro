@@ -1,0 +1,233 @@
+"""Shiun puck - glow / light-emission demo.
+
+FreeCAD's viewport is OpenGL via Coin3D. It supports two compatible
+mechanisms for "lit" surfaces:
+
+  1. Per-material EmissiveColor on each object — saved with the document,
+     visible in any view mode, no lighting recompute needed. Best for a
+     surface that should look self-lit (LED lens, halo light pipe,
+     backlit e-paper).
+  2. SoPointLight nodes injected into the live scene graph — cast actual
+     coloured light onto neighbouring surfaces (illuminates the inside
+     of the shells). GUI-only, not saved.
+
+This macro does both. The emissive colours are baked into the .FCStd, so
+when the user reopens the file the LED, halo, e-paper, and light-guide
+hint still glow. The point-light injection runs only if a live GUI is
+attached.
+
+MOOD selects the palette. Set via the GLOW_MOOD environment variable or
+edit MOOD below.
+
+  stable     - green   (everything is fine, the puck breathes lightly)
+  drifting   - amber   (CO2 climbing, get the user's attention)
+  rapid      - red     (hard threshold breach, sunrise alert)
+  morning    - warm white on the e-paper, halo off (post-wake summary)
+
+Usage:
+    GLOW_MOOD=rapid freecadcmd enclosure/macros/glow_demo.FCMacro
+    # then reopen shiun_puck.FCStd in the GUI
+"""
+
+import os
+import sys
+
+import FreeCAD as App
+from FreeCAD import Vector  # noqa: F401  (used indirectly)
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import common  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Palette per mood
+#
+# Format: (led, halo, epaper, guide) RGB tuples in 0..1.
+# halo and led share a colour by design — the visual story is "the LED
+# you can't see drives the halo you can".
+# ---------------------------------------------------------------------------
+PALETTES = {
+    "stable":   {
+        "led":     (0.20, 1.00, 0.30),
+        "halo":    (0.20, 1.00, 0.30),
+        "epaper":  (0.00, 0.00, 0.00),     # display off, room is dark
+        "guide":   (0.20, 1.00, 0.30),
+    },
+    "drifting": {
+        "led":     (1.00, 0.55, 0.10),
+        "halo":    (1.00, 0.55, 0.10),
+        "epaper":  (0.00, 0.00, 0.00),
+        "guide":   (1.00, 0.55, 0.10),
+    },
+    "rapid":    {
+        "led":     (1.00, 0.20, 0.10),
+        "halo":    (1.00, 0.20, 0.10),
+        "epaper":  (1.00, 0.65, 0.45),     # sunrise alert on the panel
+        "guide":   (1.00, 0.20, 0.10),
+    },
+    "morning":  {
+        "led":     (0.00, 0.00, 0.00),
+        "halo":    (0.00, 0.00, 0.00),
+        "epaper":  (0.96, 0.94, 0.88),     # backlit paper white
+        "guide":   (0.00, 0.00, 0.00),
+    },
+}
+
+MOOD = os.environ.get("GLOW_MOOD", "rapid").lower()
+if MOOD not in PALETTES:
+    print("unknown GLOW_MOOD=%r; defaulting to 'rapid'" % MOOD)
+    MOOD = "rapid"
+
+
+# ---------------------------------------------------------------------------
+# Apply emissive colour to a ViewObject. Falls back to ShapeColor for
+# the legacy API path. Setting EmissiveColor on a per-face Material
+# (FreeCAD 1.0+) requires re-assigning the whole ShapeAppearance list.
+# ---------------------------------------------------------------------------
+def _set_emissive(obj, rgb, transparency=None):
+    if obj is None or obj.ViewObject is None:
+        return
+    r, g, b = rgb
+    vo = obj.ViewObject
+
+    # Modern path: ShapeAppearance is a list of App.Material.
+    try:
+        appearances = list(vo.ShapeAppearance)
+        if not appearances:
+            mat = App.Material()
+            appearances = [mat]
+        mat = appearances[0]
+        mat.EmissiveColor = (r, g, b, 0.0)
+        # Push diffuse toward the same colour, so even with lights off the
+        # object reads as the right hue.
+        mat.DiffuseColor = (min(1.0, r * 0.6 + 0.1),
+                            min(1.0, g * 0.6 + 0.1),
+                            min(1.0, b * 0.6 + 0.1),
+                            0.0)
+        # Subtle ambient kick so the colour holds in shadow.
+        mat.AmbientColor = (r * 0.2, g * 0.2, b * 0.2, 0.0)
+        vo.ShapeAppearance = appearances
+    except Exception as e:
+        # Legacy fallback: ShapeColor only. No real emissive, but the colour
+        # still reads.
+        try:
+            vo.ShapeColor = rgb
+        except Exception:
+            pass
+        print("note: ShapeAppearance path failed (%s), used ShapeColor" % e)
+
+    if transparency is not None:
+        try:
+            vo.Transparency = int(transparency)
+        except Exception:
+            pass
+
+
+def apply_to_document(doc):
+    palette = PALETTES[MOOD]
+
+    # LED: full emissive + slight transparency (the dome lens is plastic).
+    led = doc.getObject("LED1_rgb_status")
+    if led is not None and any(palette["led"]):
+        _set_emissive(led, palette["led"], transparency=10)
+
+    # Halo light pipe: emissive + 50% transparency for the fluorescent
+    # acrylic ring look. If the mood says "halo off" (morning), drop back
+    # to the unlit translucent state.
+    halo = doc.getObject("light_pipe")
+    if halo is not None:
+        if any(palette["halo"]):
+            _set_emissive(halo, palette["halo"], transparency=40)
+        else:
+            try:
+                halo.ViewObject.Transparency = 60
+            except Exception:
+                pass
+
+    # Light guide hint inside the puck: matches the halo colour so the
+    # internal path reads.
+    guide = doc.getObject("light_guide_hint")
+    if guide is not None and any(palette["guide"]):
+        _set_emissive(guide, palette["guide"], transparency=55)
+
+    # E-paper panel face: emissive for the morning / breach moods.
+    panel = doc.getObject("DS1_epaper_panel_face")
+    if panel is not None and any(palette["epaper"]):
+        _set_emissive(panel, palette["epaper"], transparency=0)
+
+    print(f"applied mood='{MOOD}' to {doc.Name}")
+
+    # If a GUI is attached, inject coloured point lights into the scene
+    # graph so the inside surfaces of the shell get bathed in the mood
+    # colour. This is the bonus runtime effect; saved files won't keep it.
+    try:
+        import FreeCADGui as Gui  # noqa: F401
+        from pivy import coin
+
+        view = Gui.ActiveDocument.ActiveView if Gui.ActiveDocument else None
+        if view is not None:
+            sg = view.getSceneGraph()
+            # LED-position light: warm point source at the front PCB edge.
+            if any(palette["led"]):
+                lx, ly = common.LED_POS
+                light = coin.SoPointLight()
+                light.color.setValue(coin.SbColor(*palette["led"]))
+                light.location.setValue(coin.SbVec3f(lx, ly, common.PCB_TOP_Z + 1.0))
+                light.intensity.setValue(1.5)
+                sg.insertChild(light, 0)
+            # Halo-ring lights: four point sources spaced around the perimeter
+            # so the interior of the shell shows the ring glow.
+            if any(palette["halo"]):
+                import math
+                ring_r = common.HALO_INNER_D / 2.0 - 1.0
+                for i, deg in enumerate((0, 90, 180, 270)):
+                    rad = math.radians(deg)
+                    l = coin.SoPointLight()
+                    l.color.setValue(coin.SbColor(*palette["halo"]))
+                    l.location.setValue(
+                        coin.SbVec3f(ring_r * math.cos(rad),
+                                     ring_r * math.sin(rad),
+                                     common.PARTING_Z + common.HALO_HEIGHT / 2.0)
+                    )
+                    l.intensity.setValue(0.9)
+                    sg.insertChild(l, 0)
+            # E-paper backlight if the panel is lit.
+            if any(palette["epaper"]):
+                bl = coin.SoPointLight()
+                bl.color.setValue(coin.SbColor(*palette["epaper"]))
+                bl.location.setValue(coin.SbVec3f(0.0, 0.0, common.EPAPER_PANEL_Z + 2.0))
+                bl.intensity.setValue(0.7)
+                sg.insertChild(bl, 0)
+            print("injected runtime point lights into the scene graph")
+    except Exception as e:
+        print(f"runtime lights skipped (headless or no view): {e}")
+
+
+def main():
+    # If no doc is open, open the saved assembly.
+    doc = App.ActiveDocument
+    if doc is None:
+        fcstd = os.path.join(
+            os.path.dirname(_HERE), "exports", "shiun_puck.FCStd"
+        )
+        if os.path.exists(fcstd):
+            doc = App.openDocument(fcstd)
+        else:
+            print(f"no active doc and no {fcstd}; run shiun_puck.FCMacro first")
+            return
+
+    apply_to_document(doc)
+    doc.recompute()
+
+    # Save the baked appearances so reopening the file keeps the glow.
+    try:
+        doc.save()
+        print(f"saved {doc.FileName}")
+    except Exception as e:
+        print(f"save skipped: {e}")
+
+
+if __name__ == "__main__" or True:
+    main()

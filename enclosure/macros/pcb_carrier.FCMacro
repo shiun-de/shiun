@@ -1,0 +1,119 @@
+"""Shiun puck - internal PCB and battery carrier.
+
+Flat plate with rounded corners, snap-fit hooks for the PCB, and a battery
+pocket below. Sized for a 50 x 50 mm PCB and a 50 x 35 x 6.5 mm LiPo stack.
+"""
+
+import os
+import sys
+
+import FreeCAD as App
+import Part
+from FreeCAD import Vector
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import common  # noqa: E402
+
+
+def _rounded_plate(width, depth, thickness, corner_r):
+    """A rounded-rectangle plate, base at z=0, extruded upward."""
+    slot = common.rounded_slot(width, depth, thickness, corner_r)
+    return slot
+
+
+def build_pcb_carrier():
+    plate_w = 60.0
+    plate_d = 60.0
+    plate_t = 1.4
+    corner_r = 5.0
+
+    plate = _rounded_plate(plate_w, plate_d, plate_t, corner_r)
+
+    # 2. Four snap-fit hooks at the corners. Each hook is a small upright
+    #    L-shape: a 1.6 mm wide vertical wall 4 mm tall, with a tiny lip
+    #    that overhangs the PCB. Hooks face inward.
+    hook_w = 1.6
+    hook_h = 4.0
+    hook_lip = 0.6
+    hook_inset = 3.0  # how far the hook sits inboard from plate edge
+
+    pcb_half_w = common.PCB_W / 2.0
+    pcb_half_d = common.PCB_H / 2.0
+
+    hook_positions = [
+        # (x, y, rotation_deg): each hook sits just outboard of the PCB edge,
+        # pointing inward so the lip overhangs the top of the PCB.
+        (pcb_half_w + common.CLEARANCE, 0, 0),
+        (-(pcb_half_w + common.CLEARANCE), 0, 180),
+        (0, pcb_half_d + common.CLEARANCE, 90),
+        (0, -(pcb_half_d + common.CLEARANCE), -90),
+    ]
+
+    for (hx, hy, rot) in hook_positions:
+        # Vertical wall.
+        wall = Part.makeBox(
+            hook_w, 8.0, hook_h,
+            Vector(0, -4.0, plate_t),
+        )
+        # Overhanging lip at the top, pointing in -X (inward by default).
+        lip = Part.makeBox(
+            hook_lip + hook_w, 8.0, 0.6,
+            Vector(-hook_lip, -4.0, plate_t + hook_h - 0.6),
+        )
+        hook = wall.fuse(lip)
+        hook.rotate(Vector(0, 0, 0), Vector(0, 0, 1), rot)
+        hook.translate(Vector(hx, hy, 0))
+        plate = plate.fuse(hook)
+
+    # 3. Battery pocket: cut through the plate, sized for LiPo + protection
+    #    stackup. Pocket centred on origin, on the underside.
+    pocket = Part.makeBox(
+        common.BATT_W, common.BATT_H, common.BATT_THICKNESS + 0.5,
+        Vector(-common.BATT_W / 2.0, -common.BATT_H / 2.0, -common.BATT_THICKNESS),
+    )
+    plate = plate.cut(pocket)
+
+    # Retention bumps along the long edges of the battery pocket. Two per side.
+    bump_w = 1.0
+    bump_h = 1.0
+    bump_l = 4.0
+    bump_z = -common.BATT_THICKNESS + 1.0
+
+    for sign_x in (-1.0, 1.0):
+        for offset_y in (-8.0, 8.0):
+            bump = Part.makeBox(
+                bump_w, bump_l, bump_h,
+                Vector(
+                    sign_x * (common.BATT_W / 2.0 - bump_w),
+                    offset_y - bump_l / 2.0,
+                    bump_z,
+                ),
+            )
+            plate = plate.fuse(bump)
+
+    # 4. 8 mm round cable-routing cutout in the centre of the plate.
+    cable_hole = Part.makeCylinder(
+        4.0, plate_t + 2.0,
+        Vector(0, 0, -1.0), Vector(0, 0, 1),
+    )
+    plate = plate.cut(cable_hole)
+
+    return plate
+
+
+def main():
+    doc = common.get_or_create_doc("shiun")
+    shape = build_pcb_carrier()
+    obj = Part.show(shape, "pcb_carrier")
+    try:
+        obj.ViewObject.ShapeColor = (0.25, 0.25, 0.28)
+    except Exception:
+        pass
+    doc.recompute()
+    return obj
+
+
+if __name__ == "__main__" or True:
+    main()

@@ -1,0 +1,179 @@
+"""Shiun puck - bottom shell.
+
+Procedural Part workbench geometry. Run from FreeCAD GUI (Macro -> Open) or
+via `freecad --console shiun_base.FCMacro`.
+"""
+
+import os
+import sys
+
+import FreeCAD as App
+import Part
+from FreeCAD import Vector
+
+# Make sibling common.py importable when running as a macro.
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import common  # noqa: E402
+
+
+def build_base():
+    """Build the bottom shell solid and return it."""
+    OD = common.OUTER_DIAMETER
+    H = common.HEIGHT
+    WALL = common.WALL
+    PZ = common.PARTING_Z
+    FR = common.FILLET_R
+
+    # 1. Solid lower half of the puck.
+    outer = Part.makeCylinder(OD / 2.0, H, Vector(0, 0, 0), Vector(0, 0, 1))
+    # Cut everything above PARTING_Z.
+    chop = Part.makeBox(OD + 4, OD + 4, H + 4, Vector(-(OD + 4) / 2.0, -(OD + 4) / 2.0, PZ))
+    base_solid = outer.cut(chop)
+
+    # 2. Hollow the inside. The inner cylinder rises to PZ and is open at the top.
+    inner_r = OD / 2.0 - WALL
+    floor_thickness = WALL
+    inner = Part.makeCylinder(
+        inner_r,
+        PZ - floor_thickness + 0.01,
+        Vector(0, 0, floor_thickness),
+        Vector(0, 0, 1),
+    )
+    base_solid = base_solid.cut(inner)
+
+    # 3. Fillet the bottom-outer edge for the wraparound look. We pick edges
+    #    whose vertices all sit on the bottom z=0 plane and are on the outer
+    #    radius. Use a tolerant predicate to avoid filleting interior edges.
+    def is_bottom_outer(edge):
+        verts = edge.Vertexes
+        if not verts:
+            return False
+        for v in verts:
+            if abs(v.Z) > 0.05:
+                return False
+            r = (v.X ** 2 + v.Y ** 2) ** 0.5
+            if abs(r - OD / 2.0) > 0.2:
+                return False
+        return True
+
+    base_solid = common.fillet_edges_where(base_solid, FR, is_bottom_outer)
+
+    # Inside floor corners get a small printability fillet.
+    def is_inside_floor(edge):
+        verts = edge.Vertexes
+        if not verts:
+            return False
+        for v in verts:
+            if abs(v.Z - floor_thickness) > 0.05:
+                return False
+            r = (v.X ** 2 + v.Y ** 2) ** 0.5
+            if abs(r - inner_r) > 0.2:
+                return False
+        return True
+
+    base_solid = common.fillet_edges_where(base_solid, WALL / 2.0, is_inside_floor)
+
+    # 4. TPE pad recess on the bottom face.
+    pad = Part.makeCylinder(
+        common.TPE_PAD_D / 2.0,
+        common.TPE_PAD_DEPTH,
+        Vector(0, 0, 0),
+        Vector(0, 0, 1),
+    )
+    base_solid = base_solid.cut(pad)
+
+    # 5. Wordmark deboss. We deliberately use the chevron fallback rather than
+    #    Part.makeWireString — the latter segfaults headlessly on the FreeCAD
+    #    1.1 + Python 3.14 + PySide6 build available here. Once the user picks
+    #    a finished font for production they can swap this block for a proper
+    #    text glyph.
+    wordmark_shape = None
+    if wordmark_shape is None:
+        # Fallback: small chevron-shaped mark (two crossed slim bars). The user
+        # can swap this out with proper text once Draft / a font is available.
+        bar_w = common.WORDMARK_W
+        bar_h = common.WORDMARK_W * 0.18
+        bar1 = Part.makeBox(
+            bar_w, bar_h, common.WORDMARK_DEPTH,
+            Vector(-bar_w / 2.0, -bar_h / 2.0, common.TPE_PAD_DEPTH - common.WORDMARK_DEPTH),
+        )
+        # Rotate a copy 25 degrees to form a chevron silhouette.
+        bar2 = bar1.copy()
+        bar2.rotate(Vector(0, 0, common.TPE_PAD_DEPTH - common.WORDMARK_DEPTH / 2.0),
+                    Vector(0, 0, 1), 25.0)
+        wordmark_shape = bar1.fuse(bar2)
+
+    base_solid = base_solid.cut(wordmark_shape)
+
+    # 6. USB-C lower half. Cut a slot straddling the equator; this macro only
+    #    removes the lower half (depth USBC_H/2 below the parting line). The
+    #    slot is at the back: oriented along +Y after a translation along +Y.
+    slot = common.rounded_slot(
+        common.USBC_W,
+        common.USBC_H,
+        common.WALL + 2.0,  # over-cut through the wall
+        common.USBC_FILLET,
+    )
+    # The slot is built in the XY plane extruded along +Z. We want it on the
+    # cylindrical side wall at the back (-Y direction). Rotate so the extrusion
+    # axis aligns with -Y, then translate.
+    slot.rotate(Vector(0, 0, 0), Vector(1, 0, 0), 90.0)
+    # After rotation the slot extrudes along -Y. Position it: centred in Z at
+    # PZ + USBC_Z_OFFSET, on the back wall.
+    slot.translate(Vector(
+        0,
+        -(OD / 2.0 - common.WALL - 0.5),
+        PZ + common.USBC_Z_OFFSET,
+    ))
+    base_solid = base_solid.cut(slot)
+
+    # 7. Internal snap lip: a thin annular ring just below PZ that the top
+    #    shell snaps over. 0.8 mm tall x 0.6 mm wide proud of the inside wall.
+    lip_height = 0.8
+    lip_width = 0.6
+    lip_z = PZ - lip_height - 0.2
+    lip_outer = Part.makeCylinder(inner_r, lip_height, Vector(0, 0, lip_z), Vector(0, 0, 1))
+    lip_inner = Part.makeCylinder(
+        inner_r - lip_width, lip_height + 0.01,
+        Vector(0, 0, lip_z - 0.005), Vector(0, 0, 1),
+    )
+    lip = lip_outer.cut(lip_inner)
+    base_solid = base_solid.fuse(lip)
+
+    # 8. Four 3 mm cylindrical standoffs on the inside floor, in a 40 mm square.
+    standoff_r = 1.5
+    standoff_h = 4.0
+    standoff_positions = [
+        (20.0, 20.0),
+        (20.0, -20.0),
+        (-20.0, 20.0),
+        (-20.0, -20.0),
+    ]
+    for (sx, sy) in standoff_positions:
+        post = Part.makeCylinder(
+            standoff_r, standoff_h,
+            Vector(sx, sy, floor_thickness), Vector(0, 0, 1),
+        )
+        base_solid = base_solid.fuse(post)
+
+    return base_solid
+
+
+def main():
+    doc = common.get_or_create_doc("shiun")
+    shape = build_base()
+    obj = Part.show(shape, "base")
+    try:
+        obj.ViewObject.ShapeColor = (0.92, 0.92, 0.90)  # warm off-white
+    except Exception:
+        pass
+    doc.recompute()
+    return obj
+
+
+if __name__ == "__main__" or True:
+    # Always execute on import so `exec(open(...).read())` works from the
+    # assembly macro and direct macro execution does too.
+    main()

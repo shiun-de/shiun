@@ -1,0 +1,69 @@
+"""Shiun puck - annular light-pipe halo.
+
+A thin acrylic ring inset at the equator parting line. Catches RGB LED light
+from inside and glows around the perimeter. A ~20 deg gap at the back
+(USB-C side) keeps the cable area visually quiet.
+
+Production note: cast in optical-grade acrylic with a frosted bottom face
+for diffusion. The frost is applied in the moulding step, not modelled here.
+"""
+
+import os
+import sys
+
+import FreeCAD as App
+import Part
+from FreeCAD import Vector
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import common  # noqa: E402
+
+
+def build_light_pipe():
+    PZ = common.PARTING_Z
+    halo_h = common.HALO_HEIGHT
+
+    # 1. Outer cylinder of radius HALO_OUTER_D/2, height HALO_HEIGHT.
+    outer = Part.makeCylinder(
+        common.HALO_OUTER_D / 2.0, halo_h,
+        Vector(0, 0, PZ - halo_h / 2.0), Vector(0, 0, 1),
+    )
+    # 2. Subtract inner cylinder to make a ring.
+    inner = Part.makeCylinder(
+        common.HALO_INNER_D / 2.0, halo_h + 0.02,
+        Vector(0, 0, PZ - halo_h / 2.0 - 0.01), Vector(0, 0, 1),
+    )
+    ring = outer.cut(inner)
+
+    # 3. Subtract a sector wedge at the back to leave a clean angular gap.
+    wedge = common.wedge_solid(
+        common.HALO_GAP_DEG,
+        common.HALO_OUTER_D / 2.0 + 1.0,
+        halo_h + 0.4,
+        z=PZ - halo_h / 2.0 - 0.2,
+    )
+    # The wedge built by helper points along +X. Rotate so it points along
+    # -Y (the back of the puck, where USB-C lives).
+    wedge.rotate(Vector(0, 0, PZ), Vector(0, 0, 1), -90.0)
+
+    pipe = ring.cut(wedge)
+    return pipe
+
+
+def main():
+    doc = common.get_or_create_doc("shiun")
+    shape = build_light_pipe()
+    obj = Part.show(shape, "light_pipe")
+    try:
+        obj.ViewObject.ShapeColor = (0.95, 0.95, 0.98)
+        obj.ViewObject.Transparency = 60
+    except Exception:
+        pass
+    doc.recompute()
+    return obj
+
+
+if __name__ == "__main__" or True:
+    main()

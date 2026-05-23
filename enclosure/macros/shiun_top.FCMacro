@@ -1,0 +1,186 @@
+"""Shiun puck - top shell with soft dome and e-paper viewport.
+
+Procedural Part workbench geometry.
+"""
+
+import os
+import sys
+
+import FreeCAD as App
+import Part
+from FreeCAD import Vector
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import common  # noqa: E402
+
+
+def build_top():
+    OD = common.OUTER_DIAMETER
+    H = common.HEIGHT
+    WALL = common.WALL
+    PZ = common.PARTING_Z
+    FR = common.FILLET_R
+
+    # 1. Lower-bound: cylinder slab above PZ up to H.
+    slab = Part.makeCylinder(OD / 2.0, H - PZ, Vector(0, 0, PZ), Vector(0, 0, 1))
+
+    # 2. Soft dome: sphere of radius ~50 mm placed so its surface caps the
+    #    cylinder smoothly. We compute the sphere centre Z such that the
+    #    spherical cap meets the top circle of the slab at radius DOME_FLAT_TOP_R
+    #    over a "flat-ish plateau", but actually we build the dome the simple
+    #    way: a sphere positioned so its top apex is at the desired puck top
+    #    height, then intersect with the slab to bound the result.
+    dome_r = 50.0
+    # Sphere centre Z so the apex lands at H (puck top).
+    sphere_cz = H - dome_r
+    sphere = Part.makeSphere(dome_r, Vector(0, 0, sphere_cz))
+
+    # Intersect dome with slab gives a dome-topped cylinder that smoothly
+    # transitions, but the side wall remains cylindrical (which is what we
+    # want for the parting line).
+    domed = slab.common(sphere)
+    # Some of the slab wall below the dome cap will be missing where the
+    # sphere doesn't reach. Fuse with the lower portion of the slab (below
+    # where the sphere intersects the cylinder side) to restore the wall.
+    #
+    # The sphere meets the cylinder wall (radius OD/2) at height:
+    #   z_meet = sphere_cz + sqrt(dome_r^2 - (OD/2)^2)
+    z_meet = sphere_cz + (dome_r ** 2 - (OD / 2.0) ** 2) ** 0.5
+    if z_meet > PZ:
+        # Restore the cylindrical wall section below z_meet.
+        wall_slab = Part.makeCylinder(
+            OD / 2.0, z_meet - PZ, Vector(0, 0, PZ), Vector(0, 0, 1),
+        )
+        domed = domed.fuse(wall_slab)
+
+    top_solid = domed
+
+    # 3. Hollow the inside, leaving WALL. We approximate by subtracting a
+    #    scaled-down version of the outer envelope. Build an inner cylinder
+    #    plus an inner sphere using the same construction with offset radii.
+    inner_r = OD / 2.0 - WALL
+    inner_dome_r = dome_r - WALL
+    inner_sphere_cz = (H - WALL) - inner_dome_r  # apex at H - WALL (inside top)
+    inner_slab = Part.makeCylinder(inner_r, H - PZ + 0.01, Vector(0, 0, PZ - 0.005), Vector(0, 0, 1))
+    inner_sphere = Part.makeSphere(inner_dome_r, Vector(0, 0, inner_sphere_cz))
+    inner_cavity = inner_slab.common(inner_sphere)
+    # Restore inner wall below where inner sphere meets inner cylinder.
+    inner_z_meet = inner_sphere_cz + (inner_dome_r ** 2 - inner_r ** 2) ** 0.5
+    if inner_z_meet > PZ:
+        inner_wall_slab = Part.makeCylinder(
+            inner_r, inner_z_meet - PZ + 0.005,
+            Vector(0, 0, PZ - 0.005), Vector(0, 0, 1),
+        )
+        inner_cavity = inner_cavity.fuse(inner_wall_slab)
+
+    top_solid = top_solid.cut(inner_cavity)
+
+    # 4. E-paper viewport. Centred on the dome top. A recessed rectangle of
+    #    EPAPER_RECESS depth, with a through-hole window at the bottom of the
+    #    recess so the active area peeks through.
+    epaper_w = common.EPAPER_W
+    epaper_h = common.EPAPER_H
+    recess_z_top = H + 0.5  # cut from above
+    # The dome apex is at z = H; the recess walls are vertical, milled into
+    # the dome from straight above.
+    recess = Part.makeBox(
+        epaper_w + 0.4, epaper_h + 0.4, common.EPAPER_RECESS + 1.0,
+        Vector(-(epaper_w + 0.4) / 2.0, -(epaper_h + 0.4) / 2.0, H - common.EPAPER_RECESS),
+    )
+    top_solid = top_solid.cut(recess)
+
+    # Through-hole window at the bottom of the recess: slightly smaller than
+    # the recess so a small bezel remains.
+    window = Part.makeBox(
+        epaper_w, epaper_h, WALL + 2.0,
+        Vector(-epaper_w / 2.0, -epaper_h / 2.0, H - common.EPAPER_RECESS - (WALL + 1.5)),
+    )
+    top_solid = top_solid.cut(window)
+
+    # 5. ALS round window: small through-hole offset along +X from centre.
+    als_cyl = Part.makeCylinder(
+        common.ALS_WINDOW_D / 2.0,
+        WALL + 4.0,
+        Vector(common.ALS_WINDOW_OFFSET, 0, H - (WALL + 3.0)),
+        Vector(0, 0, 1),
+    )
+    top_solid = top_solid.cut(als_cyl)
+
+    # 6. USB-C upper half cutout at the back.
+    slot = common.rounded_slot(
+        common.USBC_W,
+        common.USBC_H,
+        WALL + 2.0,
+        common.USBC_FILLET,
+    )
+    slot.rotate(Vector(0, 0, 0), Vector(1, 0, 0), 90.0)
+    slot.translate(Vector(
+        0,
+        -(OD / 2.0 - WALL - 0.5),
+        PZ + common.USBC_Z_OFFSET,
+    ))
+    top_solid = top_solid.cut(slot)
+
+    # 7. Cap-touch dimple: 12 mm round, 0.5 mm shallow, offset -18 mm in Y
+    #    (in front of the e-paper from the user's viewing position).
+    dimple_r = 6.0
+    dimple_depth = 0.5
+    dimple = Part.makeCylinder(
+        dimple_r, dimple_depth + 0.5,
+        Vector(0, -18.0, H - dimple_depth), Vector(0, 0, 1),
+    )
+    top_solid = top_solid.cut(dimple)
+
+    # 8. Internal snap-fit groove mating the base's lip. Carve a thin annular
+    #    relief in the inner wall just above PZ.
+    groove_h = 0.9
+    groove_w = 0.7
+    groove_z = PZ + 0.2
+    groove_outer = Part.makeCylinder(
+        inner_r + 0.05, groove_h,
+        Vector(0, 0, groove_z), Vector(0, 0, 1),
+    )
+    groove_inner = Part.makeCylinder(
+        inner_r - groove_w, groove_h + 0.01,
+        Vector(0, 0, groove_z - 0.005), Vector(0, 0, 1),
+    )
+    groove = groove_outer.cut(groove_inner)
+    top_solid = top_solid.cut(groove)
+
+    # 9. Wraparound fillet on the top-outer edge. Pick edges that are on
+    #    z >= z_meet AND on the outer radius region. Pragmatic predicate:
+    #    fillet every edge whose vertex max-Z is at H (the dome rim of any
+    #    leftover crease) - guarded against radius-too-large failures.
+    def is_dome_rim(edge):
+        verts = edge.Vertexes
+        if not verts:
+            return False
+        # Find any edge near the top exterior.
+        for v in verts:
+            if v.Z >= H - 0.05:
+                return True
+        return False
+
+    # Use a smaller fillet on dome rim edges; the body fillet is too large
+    # for the sharp recess corners.
+    top_solid = common.fillet_edges_where(top_solid, min(FR, 4.0), is_dome_rim)
+
+    return top_solid
+
+
+def main():
+    doc = common.get_or_create_doc("shiun")
+    shape = build_top()
+    obj = Part.show(shape, "top")
+    try:
+        obj.ViewObject.ShapeColor = (0.92, 0.92, 0.90)
+    except Exception:
+        pass
+    doc.recompute()
+    return obj
+
+
+if __name__ == "__main__" or True:
+    main()

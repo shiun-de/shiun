@@ -1,0 +1,29 @@
+build/
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+*.d
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+.venv/
+venv/
+
+# Enclosure build artifacts
+enclosure/exports/*.stl
+enclosure/exports/*.step
+enclosure/exports/*.STEP
+enclosure/exports/*.FCBak
+
+# Bench captures (private)
+bench/captures/
+*.csv
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

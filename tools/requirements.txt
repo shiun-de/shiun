@@ -1,0 +1,1 @@
+matplotlib>=3.8   # optional, for --plot in power_profile_analyzer

@@ -1,0 +1,111 @@
+"""Shiun puck - top-level assembly macro.
+
+Run this macro first. It builds the full assembly:
+    base + top + light_pipe + pcb_carrier
+
+Usage:
+    freecad --console enclosure/macros/shiun_puck.FCMacro
+or in the FreeCAD GUI: Macro -> Open -> shiun_puck.FCMacro -> Execute.
+"""
+
+import os
+import sys
+
+import FreeCAD as App
+import Part
+from FreeCAD import Vector
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import common  # noqa: E402
+
+
+def _close_existing_doc(name):
+    """Close any previously open doc with the same name so we start fresh."""
+    try:
+        existing = App.getDocument(name)
+    except Exception:
+        existing = None
+    if existing is not None:
+        try:
+            App.closeDocument(existing.Name)
+        except Exception:
+            pass
+
+
+def _run_macro(filename):
+    """Execute a sibling macro file in this script's global namespace."""
+    path = os.path.join(_HERE, filename)
+    with open(path, "r") as fh:
+        code = fh.read()
+    # exec with a fresh globals dict that includes the FreeCAD names so each
+    # macro sees a sane environment.
+    g = {"__file__": path, "__name__": "__main__"}
+    exec(compile(code, path, "exec"), g)
+    return g
+
+
+def assemble():
+    _close_existing_doc("shiun")
+    doc = common.get_or_create_doc("shiun")
+
+    # Each macro adds its part to the active document. The position helpers
+    # below translate parts into their assembled poses if they aren't already
+    # there.
+    _run_macro("shiun_base.FCMacro")
+    _run_macro("shiun_top.FCMacro")
+    _run_macro("light_pipe.FCMacro")
+    _run_macro("pcb_carrier.FCMacro")
+    _run_macro("pcb_dummy.FCMacro")
+
+    # All shells are already built in their assembled coordinate frames
+    # (puck centred on the Z axis with bottom face at z=0). The PCB carrier
+    # is built at its own origin (plate base at z=0) and needs to be lifted
+    # to sit on the standoffs inside the base.
+
+    standoff_top_z = common.WALL + 4.0  # floor thickness + standoff height
+    carrier = doc.getObject("pcb_carrier")
+    if carrier is not None:
+        # Lift the carrier so its plate base lands on the standoff tops.
+        carrier.Placement.Base = Vector(0, 0, standoff_top_z)
+
+    # No further moves needed for base / top / light_pipe - they're already
+    # in their assembled coordinate frames.
+
+    doc.recompute()
+
+    # Try to set isometric view and fit-all if a GUI is attached.
+    try:
+        import FreeCADGui as Gui
+        Gui.ActiveDocument.activeView().viewIsometric()
+        Gui.SendMsgToActiveView("ViewFit")
+    except Exception:
+        pass
+
+    # Report-view summary.
+    summary = [
+        "Shiun puck assembly built.",
+        "  Outer diameter: {:.1f} mm".format(common.OUTER_DIAMETER),
+        "  Height:         {:.1f} mm".format(common.HEIGHT),
+        "  Parting line z: {:.2f} mm".format(common.PARTING_Z),
+        "  Wall thickness: {:.2f} mm".format(common.WALL),
+        "Parts in document:",
+        "  - base",
+        "  - top",
+        "  - light_pipe",
+        "  - pcb_carrier",
+        "  - pcb + components (dummy): MCU, SCD41, VEML7700, RGB LED,",
+        "    USB-C, LSE crystal, touch pad, FPC, e-paper panel, battery",
+        "Export STL: select a part, File -> Export, choose .stl (0.1 mm tol).",
+    ]
+    msg = "\n".join(summary)
+    try:
+        App.Console.PrintMessage(msg + "\n")
+    except Exception:
+        print(msg)
+    return doc
+
+
+if __name__ == "__main__" or True:
+    assemble()
